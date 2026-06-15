@@ -1,0 +1,27 @@
+{
+  "id": 58696,
+  "name": "Code",
+  "abbrName": "CO",
+  "description": "",
+  "devMode": 2,
+  "status": null,
+  "url": null,
+  "databaseHost": null,
+  "databasePort": null,
+  "databaseName": null,
+  "databaseUsername": null,
+  "databasePassword": null,
+  "projectInfo": {
+    "JD": {
+      "jd_sNQNnkgoLizp": [
+        {
+          "jd_sNQNnkgoLizp": {
+            "projectId": 58696,
+            "appId": "25489",
+            "billSource": "2"
+          }
+        }
+      ]
+    }
+  }
+}

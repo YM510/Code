@@ -1,0 +1,27 @@
+{
+  "id": 58724,
+  "name": "heart",
+  "abbrName": "HE",
+  "description": "",
+  "devMode": 2,
+  "status": null,
+  "url": null,
+  "databaseHost": null,
+  "databasePort": null,
+  "databaseName": null,
+  "databaseUsername": null,
+  "databasePassword": null,
+  "projectInfo": {
+    "JD": {
+      "jd_sNQNnkgoLizp": [
+        {
+          "jd_sNQNnkgoLizp": {
+            "projectId": 58724,
+            "appId": "25502",
+            "billSource": "2"
+          }
+        }
+      ]
+    }
+  }
+}

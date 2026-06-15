@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>3D 粒子汇聚成心 - 520快乐</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; overflow: hidden;
+    background: #000; height: 100%; width: 100%;
+    font-family: "Microsoft YaHei", sans-serif;
+    cursor: pointer;
+  }
+  #tip {
+    position: fixed; top: 30px; left: 50%;
+    transform: translateX(-50%);
+    color: #ffb3d1; font-size: 18px;
+    text-shadow: 0 0 10px #ff5599;
+    z-index: 10; letter-spacing: 2px;
+    pointer-events: none;
+    animation: blink 1.5s infinite;
+  }
+  @keyframes blink {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 1; }
+  }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<div id="tip">点击屏幕，开启浪漫 ✦</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"></script>
+<script>
+/* ===========================================================
+   3D 粒子汇聚成心
+   阶段：
+   0 - 漂浮（杂乱无章的星光粒子）
+   1 - 汇聚（瞬间加速向心形位置移动）
+   2 - 跳动爱心（呼吸式缩放）
+   3 - 散开拼字（"刘玉" + "520快乐"）
+   =========================================================== */
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 2000);
+camera.position.set(0, 0, 320);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+/* ---------- 粒子数量 ---------- */
+const PARTICLE_COUNT = 9000;
+
+/* ---------- 心形参数方程 (3D 实心) ----------
+   采用 "实心填充 + 类球面厚度" 的方式生成立体心：
+   1. 用 2D 心形参数方程定义��廓
+   2. 沿轮廓向内收缩生成填充点（offset ∈ [0,1]）
+   3. 给每个点一个椭球状的 Z 厚度（越靠中心越厚，外壳薄）
+   4. 在 z 方向再加非线性鼓起，让心形像气球一样饱满
+*/
+function heart2D(t) {
+  const x = 16 * Math.pow(Math.sin(t), 3);
+  const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+  return { x, y };
+}
+
+function getHeartPoint(scale = 6) {
+  const t = Math.random() * Math.PI * 2;
+  const base = heart2D(t);
+
+  // offset: 0 = 表面，1 = 心形中心
+  // 用 sqrt 让粒子更偏向表面，外壳更亮
+  const offset = Math.pow(Math.random(), 0.6);
+
+  // 心形几何中心（参数方程中心约在 y=0 附近，略偏下）
+  const cx = 0;
+  const cy = -1.5;
+  // 从表面向中心插值
+  const px = base.x * (1 - offset) + cx * offset;
+  const py = base.y * (1 - offset) + cy * offset;
+
+  // Z 厚度：椭球状鼓起。表面点 z 接近 0，中心点 z 厚度最大
+  // 使用 sqrt(1 - offset^2)，模拟球面横截面
+  const bulge = Math.sqrt(Math.max(0, 1 - offset * offset));
+  const maxThickness = 6.5; // 心形 Z 方向厚度
+  // 在厚度范围内随机分布（含正负两面），但偏外壳更密
+  const zSign = Math.random() < 0.5 ? -1 : 1;
+  const zR = Math.pow(Math.random(), 0.5); // 偏向外壳
+  const z = zSign * bulge * maxThickness * zR;
+
+  return new THREE.Vector3(px * scale, py * scale, z * scale);
+}
+
+/* ---------- 文字粒子位置（通过 Canvas 取像素） ---------- */
+function getTextPoints(text, fontSize = 160, font = "bold 160px 'Microsoft YaHei'") {
+  const cvs = document.createElement('canvas');
+  const ctx = cvs.getContext('2d');
+  ctx.font = font;
+  const w = Math.ceil(ctx.measureText(text).width) + 20;
+  const h = fontSize + 40;
+  cvs.width = w; cvs.height = h;
+  ctx.font = font;
+  ctx.fillStyle = '#fff';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 10, h / 2);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const pts = [];
+  const step = 3; // 采样密度
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const i = (y * w + x) * 4;
+      if (data[i + 3] > 128) {
+        pts.push({ x: x - w / 2, y: -(y - h / 2) });
+      }
+    }
+  }
+  return pts;
+}
+
+/* 把文字粒子拼成两行： "刘玉"（上） / "520快乐"（下） */
+function buildTextTargets(count) {
+  const line1 = getTextPoints('刘玉', 180, "bold 180px 'Microsoft YaHei'");
+  const line2 = getTextPoints('520 快乐', 130, "bold 130px 'Microsoft YaHei'");
+  const targets = [];
+  // 上行
+  for (const p of line1) targets.push(new THREE.Vector3(p.x * 0.9, p.y * 0.9 + 60, (Math.random() - 0.5) * 8));
+  // 下行
+  for (const p of line2) targets.push(new THREE.Vector3(p.x * 0.9, p.y * 0.9 - 110, (Math.random() - 0.5) * 8));
+
+  // 数量适配：复制或截取到 count
+  const result = [];
+  for (let i = 0; i < count; i++) {
+    const src = targets[i % targets.length];
+    // 微小随机扰动，避免完全重叠
+    result.push(new THREE.Vector3(
+      src.x + (Math.random() - 0.5) * 2,
+      src.y + (Math.random() - 0.5) * 2,
+      src.z
+    ));
+  }
+  return result;
+}
+
+/* ---------- 创建圆形粒子贴图（光晕） ---------- */
+function makeSpriteTexture() {
+  const size = 64;
+  const cvs = document.createElement('canvas');
+  cvs.width = cvs.height = size;
+  const ctx = cvs.getContext('2d');
+  const grd = ctx.createRadialGradient(size/2, size/2, 0, size/2, size/2, size/2);
+  grd.addColorStop(0, 'rgba(255,255,255,1)');
+  grd.addColorStop(0.2, 'rgba(255,200,220,0.9)');
+  grd.addColorStop(0.5, 'rgba(255,80,140,0.4)');
+  grd.addColorStop(1, 'rgba(255,80,140,0)');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(cvs);
+  return tex;
+}
+
+/* ---------- 初始化粒子 ---------- */
+const positions = new Float32Array(PARTICLE_COUNT * 3);
+const colors    = new Float32Array(PARTICLE_COUNT * 3);
+const sizesArr  = new Float32Array(PARTICLE_COUNT);
+
+// 各阶段目标点
+const heartTargets = [];
+const textTargets  = buildTextTargets(PARTICLE_COUNT);
+
+// 当前位置 / 速度
+const curPos = [];
+const velocity = [];
+const initPos = []; // 初始漂浮位置
+
+for (let i = 0; i < PARTICLE_COUNT; i++) {
+  // 初始：在大球体内随机分布，杂乱漂浮
+  const r = 200 + Math.random() * 200;
+  const theta = Math.random() * Math.PI * 2;
+  const phi   = Math.acos(2 * Math.random() - 1);
+  const x = r * Math.sin(phi) * Math.cos(theta);
+  const y = r * Math.sin(phi) * Math.sin(theta);
+  const z = r * Math.cos(phi);
+
+  curPos.push(new THREE.Vector3(x, y, z));
+  initPos.push(new THREE.Vector3(x, y, z));
+  velocity.push(new THREE.Vector3(
+    (Math.random() - 0.5) * 0.3,
+    (Math.random() - 0.5) * 0.3,
+    (Math.random() - 0.5) * 0.3
+  ));
+
+  positions[i*3]   = x;
+  positions[i*3+1] = y;
+  positions[i*3+2] = z;
+
+  // 颜色：粉红 / 玫红 / 白 渐变
+  const cr = Math.random();
+  let col;
+  if (cr < 0.5)      col = new THREE.Color().setHSL(0.95, 0.8, 0.65);
+  else if (cr < 0.85) col = new THREE.Color().setHSL(0.92, 1.0, 0.75);
+  else                col = new THREE.Color(1, 1, 1);
+  colors[i*3]   = col.r;
+  colors[i*3+1] = col.g;
+  colors[i*3+2] = col.b;
+
+  sizesArr[i] = 1.6 + Math.random() * 1.6;
+
+  // 心形目标点
+  heartTargets.push(getHeartPoint(7));
+}
+
+const geometry = new THREE.BufferGeometry();
+geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geometry.setAttribute('color',    new THREE.BufferAttribute(colors, 3));
+
+const material = new THREE.PointsMaterial({
+  size: 4,
+  map: makeSpriteTexture(),
+  vertexColors: true,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  sizeAttenuation: true
+});
+
+const points = new THREE.Points(geometry, material);
+scene.add(points);
+
+/* ---------- 阶段控制 ---------- */
+let stage = 0;       // 0 漂浮 / 1 汇聚成心 / 2 跳动 / 3 散开拼字
+let stageStartTime = performance.now();
+const tip = document.getElementById('tip');
+
+function setStage(s) {
+  stage = s;
+  stageStartTime = performance.now();
+  if (s === 1) tip.textContent = '✦ 粒子正在汇聚 ✦';
+  if (s === 2) tip.textContent = '♥ I Love You ♥';
+  if (s === 3) tip.textContent = '';
+}
+
+window.addEventListener('click', () => {
+  if (stage === 0) {
+    setStage(1);
+    // 给所有粒子一个初始冲向圆心的高速度（瞬间加速）
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const dir = heartTargets[i].clone().sub(curPos[i]).normalize();
+      velocity[i].copy(dir.multiplyScalar(6 + Math.random() * 4));
+    }
+  }
+});
+
+/* ---------- 动画循环 ---------- */
+const clock = new THREE.Clock();
+
+function lerpToTarget(idx, target, factor) {
+  curPos[idx].x += (target.x - curPos[idx].x) * factor;
+  curPos[idx].y += (target.y - curPos[idx].y) * factor;
+  curPos[idx].z += (target.z - curPos[idx].z) * factor;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+  const elapsed = (performance.now() - stageStartTime) / 1000;
+  const posAttr = geometry.attributes.position;
+
+  // 心跳节奏（"咚-咚" 双跳）：在 1.2s 周期内有两次快速峰值
+  // 用两个高斯脉冲叠加在 1 上，效果像真实心跳
+  function heartbeat(time) {
+    const period = 1.1;
+    const phase = (time % period) / period; // 0~1
+    // 两个心跳峰：0.0 处一个大跳，0.18 处一个小跳
+    const pulse1 = Math.exp(-Math.pow((phase - 0.00) / 0.06, 2)) * 0.30;
+    const pulse2 = Math.exp(-Math.pow((phase - 0.20) / 0.07, 2)) * 0.18;
+    return 1 + pulse1 + pulse2;
+  }
+  const beat = heartbeat(t);
+
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const p = curPos[i];
+
+    if (stage === 0) {
+      // 漂浮：缓慢游动 + 边界反弹（保持在球壳内）
+      p.add(velocity[i]);
+      const dist = p.length();
+      if (dist > 420 || dist < 120) {
+        velocity[i].multiplyScalar(-1);
+      }
+      // 轻微扰动
+      velocity[i].x += (Math.random() - 0.5) * 0.02;
+      velocity[i].y += (Math.random() - 0.5) * 0.02;
+      velocity[i].z += (Math.random() - 0.5) * 0.02;
+      velocity[i].clampLength(0, 1.2);
+
+    } else if (stage === 1) {
+      // 汇聚：高速冲向心形目标点
+      const target = heartTargets[i];
+      const dir = target.clone().sub(p);
+      const d = dir.length();
+      if (d > 1) {
+        dir.normalize().multiplyScalar(Math.min(d * 0.18, 14));
+        p.add(dir);
+      } else {
+        p.copy(target);
+      }
+      // 1.8s 后进入跳动阶段
+      if (elapsed > 1.8) setStage(2);
+
+    } else if (stage === 2) {
+      // 跳动爱心：基于心形目标点做整体缩放
+      // 注意：对每个粒子都按 beat 缩放其目标位置，整体随心跳一胀一缩
+      const tg = heartTargets[i];
+      const tx = tg.x * beat;
+      const ty = tg.y * beat;
+      const tz = tg.z * beat;
+      // 高跟随系数，让粒子紧贴心跳节奏（否则会被平滑掉）
+      lerpToTarget(i, { x: tx, y: ty, z: tz }, 0.35);
+      // 极轻微闪烁，不破坏跳动感
+      p.x += (Math.random() - 0.5) * 0.05;
+      p.y += (Math.random() - 0.5) * 0.05;
+
+      // 5.5s 后散开拼字
+      if (elapsed > 5.5) {
+        setStage(3);
+        // 给散开一个外冲速度
+        for (let k = 0; k < PARTICLE_COUNT; k++) {
+          velocity[k].set(
+            (Math.random() - 0.5) * 8,
+            (Math.random() - 0.5) * 8,
+            (Math.random() - 0.5) * 4
+          );
+        }
+      }
+
+    } else if (stage === 3) {
+      // 散开 -> 拼字
+      const target = textTargets[i];
+      // 阶段细分：先短暂飞散 0.4s，然后回到文字位置
+      if (elapsed < 0.4) {
+        p.add(velocity[i]);
+        velocity[i].multiplyScalar(0.94);
+      } else {
+        const dir = target.clone().sub(p);
+        const d = dir.length();
+        if (d > 0.5) {
+          dir.multiplyScalar(0.08);
+          p.add(dir);
+        }
+        // 拼字完成后轻微呼吸
+        p.x += Math.sin(t * 2 + i) * 0.05;
+        p.y += Math.cos(t * 2 + i) * 0.05;
+      }
+    }
+
+    posAttr.array[i*3]   = p.x;
+    posAttr.array[i*3+1] = p.y;
+    posAttr.array[i*3+2] = p.z;
+  }
+  posAttr.needsUpdate = true;
+
+  // 镜头旋转策略
+  if (stage === 1) {
+    // 汇聚阶段：轻微摆动
+    points.rotation.y = Math.sin(t * 0.5) * 0.2;
+    points.rotation.x = Math.sin(t * 0.3) * 0.06;
+  } else if (stage === 2) {
+    // 跳动阶段：持续缓慢旋转，充分展示 3D 立体
+    points.rotation.y += 0.008;
+    points.rotation.x = Math.sin(t * 0.6) * 0.08;
+  } else if (stage === 3) {
+    // 拼字阶段：旋转回正
+    points.rotation.y *= 0.92;
+    points.rotation.x *= 0.92;
+  } else {
+    points.rotation.y += 0.0008;
+  }
+
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ---------- 自适应 ---------- */
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
